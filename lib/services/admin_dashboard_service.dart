@@ -6,6 +6,20 @@ import 'package:pwa/supabase/supabase_config.dart';
 import 'package:pwa/utils/app_time.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+class StockAlert {
+  final String id;
+  final String message;
+  final DateTime? createdAt;
+  final bool isRead;
+
+  const StockAlert({
+    required this.id,
+    required this.message,
+    required this.createdAt,
+    required this.isRead,
+  });
+}
+
 class AdminUserRecord {
   final String id;
   final String email;
@@ -79,6 +93,32 @@ class AdminCustomerPricingRecord {
       creditPlan: creditPlan ?? this.creditPlan,
       creditUsed: creditUsed,
       invoiceTerms: invoiceTerms ?? this.invoiceTerms,
+    );
+  }
+}
+
+class AdminStockLevelRecord {
+  final String id;
+  final String code;
+  final String name;
+  final String onHand;
+  final double stockLevel;
+
+  const AdminStockLevelRecord({
+    required this.id,
+    required this.code,
+    required this.name,
+    required this.onHand,
+    required this.stockLevel,
+  });
+
+  AdminStockLevelRecord copyWith({double? stockLevel}) {
+    return AdminStockLevelRecord(
+      id: id,
+      code: code,
+      name: name,
+      onHand: onHand,
+      stockLevel: stockLevel ?? this.stockLevel,
     );
   }
 }
@@ -317,6 +357,118 @@ class AdminDashboardService {
   /// Resets a user's login password to [defaultPassword] (admin only, enforced in the database).
   static Future<void> formatUserPassword(String userId) async {
     await SupabaseConfig.client.rpc('admin_format_user_password', params: {'target_user_id': userId});
+  }
+
+  /// [sortColumn] indexes Code, Name, On hand, Stock level.
+  static Future<AdminPage<AdminStockLevelRecord>> listStockLevels({
+    required int page,
+    String query = '',
+    int sortColumn = 1,
+    bool ascending = true,
+  }) async {
+    const columns = ['code', 'name', 'quantity_on_hand', 'stock_level'];
+    final result = await _fetchPage(
+      table: 'xero_products',
+      select: 'item_id, code, name, quantity_on_hand, stock_level',
+      orderBy: _pick(columns, sortColumn),
+      ascending: ascending,
+      tieBreaker: 'item_id',
+      page: page,
+      orFilter: _stockLevelWordFilter(query),
+    );
+    return AdminPage(rows: result.rows.map(_stockLevelFromRow).toList(), total: result.total);
+  }
+
+  /// Every product id matching the stock-level search, across all pages.
+  static Future<List<String>> listStockLevelIds({String query = ''}) async {
+    const chunk = 1000;
+    final ids = <String>[];
+    final filter = _stockLevelWordFilter(query);
+    var offset = 0;
+    while (true) {
+      dynamic request = SupabaseConfig.client.from('xero_products').select('item_id');
+      if (filter != null && filter.isNotEmpty) request = request.or(filter);
+      request = request.order('item_id', ascending: true).range(offset, offset + chunk - 1);
+      final raw = await request;
+      final rows = (raw as List).cast<Map<String, dynamic>>();
+      for (final row in rows) {
+        final id = _text(row['item_id'], fallback: '');
+        if (id.isNotEmpty) ids.add(id);
+      }
+      offset += rows.length;
+      if (rows.length < chunk) return ids;
+    }
+  }
+
+  /// Sets one product's minimum stock level. Admins only; enforced in the database.
+  static Future<void> saveStockLevel({required String itemId, required double stockLevel}) async {
+    await SupabaseConfig.client.rpc(
+      'admin_set_stock_level',
+      params: {'target_item_id': itemId, 'next_level': stockLevel},
+    );
+  }
+
+  /// The five newest low-stock notices for the admin bell, plus unread and overall totals.
+  static Future<({List<StockAlert> rows, int unread, int total})> listStockAlerts() async {
+    final listed = await SupabaseConfig.client
+        .from('stock_alerts')
+        .select('id, message, created_at, read_at')
+        .order('created_at', ascending: false)
+        .limit(5);
+    final unreadCount = await SupabaseConfig.client
+        .from('stock_alerts')
+        .select('id')
+        .isFilter('read_at', null)
+        .count(CountOption.exact);
+    final allCount = await SupabaseConfig.client.from('stock_alerts').select('id').count(CountOption.exact);
+    final rows = _stockAlertsFrom(listed);
+    return (rows: rows, unread: unreadCount.count, total: allCount.count);
+  }
+
+  /// One page of every stock alert, newest first. [page] is zero-based.
+  static Future<AdminPage<StockAlert>> listStockAlertsPage({required int page}) async {
+    final result = await _fetchPage(
+      table: 'stock_alerts',
+      select: 'id, message, created_at, read_at',
+      orderBy: 'created_at',
+      ascending: false,
+      tieBreaker: 'id',
+      page: page,
+    );
+    return AdminPage(rows: _stockAlertsFrom(result.rows), total: result.total);
+  }
+
+  static List<StockAlert> _stockAlertsFrom(dynamic listed) {
+    final rows = listed is List ? listed : const <dynamic>[];
+    return rows.map((row) {
+      final map = Map<String, dynamic>.from(row as Map);
+      return StockAlert(
+        id: _text(map['id'], fallback: ''),
+        message: _text(map['message'], fallback: ''),
+        createdAt: AppTime.parseUtc(map['created_at']),
+        isRead: map['read_at'] != null,
+      );
+    }).where((alert) => alert.id.isNotEmpty && alert.message.isNotEmpty).toList();
+  }
+
+  /// Clears the badge. The messages stay in the list.
+  static Future<void> markStockAlertsRead() async {
+    await SupabaseConfig.client.from('stock_alerts').update({
+      'read_at': DateTime.now().toUtc().toIso8601String(),
+    }).isFilter('read_at', null);
+  }
+
+  /// Sets the same stock level on every listed product. Admins only; enforced in the database.
+  static Future<void> saveStockLevels({required List<String> itemIds, required double stockLevel}) async {
+    const chunk = 400;
+    final ids = itemIds.where((id) => id.trim().isNotEmpty).toList();
+    for (var start = 0; start < ids.length; start += chunk) {
+      final end = start + chunk > ids.length ? ids.length : start + chunk;
+      await SupabaseConfig.client.rpc(
+        'admin_set_stock_levels',
+        params: {'target_item_ids': ids.sublist(start, end), 'next_level': stockLevel},
+      );
+    }
   }
 
   static Future<AdminPage<AdminProductRecord>> listProducts({
@@ -611,6 +763,19 @@ class AdminDashboardService {
     return columns.map((column) => '$column.ilike.$pattern').join(',');
   }
 
+  /// Stock Level search. "Silver Cove" matches a name or code that contains both words, in any order.
+  static String? _stockLevelWordFilter(String query) {
+    final tokens = query
+        .split(RegExp(r'\s+'))
+        .map((word) => word.replaceAll(RegExp(r'[%*,()"]'), '').trim())
+        .where((word) => word.isNotEmpty)
+        .toList();
+    if (tokens.isEmpty) return null;
+    String containsAll(String column) => tokens.map((word) => '$column.ilike."%$word%"').join(',');
+    if (tokens.length == 1) return '${containsAll('name')},${containsAll('code')}';
+    return 'and(${containsAll('name')}),and(${containsAll('code')})';
+  }
+
   static AdminCustomerPricingRecord _pricingFromRow(Map<String, dynamic> row) {
     return AdminCustomerPricingRecord(
       id: _text(row['id']),
@@ -641,6 +806,24 @@ class AdminDashboardService {
       createdAt: _date(row['created_at']),
       xeroAccountId: _text(row['xero_account_id'], fallback: '') == '' ? null : _text(row['xero_account_id']),
     );
+  }
+
+  static AdminStockLevelRecord _stockLevelFromRow(Map<String, dynamic> row) {
+    final stock = row['quantity_on_hand'];
+    return AdminStockLevelRecord(
+      id: _text(row['item_id']),
+      code: _text(row['code'], fallback: '—'),
+      name: _text(row['name'], fallback: '—'),
+      onHand: stock == null ? '0' : _qtyLabel(stock),
+      stockLevel: _double(row['stock_level'], 0),
+    );
+  }
+
+  static String _qtyLabel(dynamic value) {
+    final qty = value is num ? value.toDouble() : double.tryParse(value?.toString() ?? '');
+    if (qty == null) return '0';
+    if (qty == qty.roundToDouble()) return qty.toInt().toString();
+    return qty.toString();
   }
 
   static AdminProductRecord _productFromRow(Map<String, dynamic> row) {

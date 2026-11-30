@@ -336,6 +336,31 @@ class XeroProductService {
     await SupabaseConfig.client.rpc('apply_paid_invoice_stock', params: {'lines': lines});
   }
 
+  /// Exact product code, or exact product name if the code does not match.
+  /// Matching ignores letter case. `%` in the text is not treated as a wildcard.
+  static Future<XeroProduct?> findByExactNameOrCode(String raw) async {
+    final q = raw.trim();
+    if (q.isEmpty) return null;
+    final value = q.replaceAll('%', '');
+    final byCode = await _firstExact(column: 'code', value: value);
+    if (byCode != null) return byCode;
+    return _firstExact(column: 'name', value: value);
+  }
+
+  static Future<XeroProduct?> _firstExact({required String column, required String value}) async {
+    if (value.isEmpty) return null;
+    try {
+      final rows = await SupabaseService.from(_table).select(_selectFullNew).ilike(column, value).limit(1);
+      final list = rows as List;
+      if (list.isEmpty) return null;
+      final product = XeroProduct.fromRow(Map<String, dynamic>.from(list.first as Map));
+      return product.xeroItemId.isEmpty ? null : product;
+    } catch (e) {
+      debugPrint('XeroProductService.findByExactNameOrCode failed: $e');
+      return null;
+    }
+  }
+
   static Future<XeroProduct?> getByCode(String code) async {
     final c = code.trim();
     if (c.isEmpty) return null;

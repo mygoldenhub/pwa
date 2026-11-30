@@ -33,6 +33,26 @@
   <title>Tile & Stone Trade Supply</title>
   <link rel="manifest" href="manifest.json">
   <style>
+    html, body {
+      margin: 0;
+      height: 100%;
+      background: #ffffff;
+    }
+    /* First paint, before Flutter downloads. Removed on flutter-first-frame. */
+    #app-splash {
+      position: fixed;
+      inset: 0;
+      z-index: 2147483647;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: #ffffff;
+    }
+    #app-splash img {
+      width: min(640px, 100vw);
+      height: min(640px, 100vh);
+      object-fit: contain;
+    }
     /* Keep the camera &lt;video&gt; as a live DOM layer. Flutter Clip/Transform
        rasterizes HtmlElementView in production CanvasKit and freezes the preview. */
     flt-platform-view,
@@ -46,8 +66,18 @@
       height: 100% !important;
     }
   </style>
+  <link rel="preload" as="image" href="splash/loading.gif">
 </head>
 <body>
+  <div id="app-splash" role="status" aria-label="Loading">
+    <img src="splash/loading.gif" alt="Tile &amp; Stone Trade Supply">
+  </div>
+  <script>
+    window.addEventListener('flutter-first-frame', function () {
+      var splash = document.getElementById('app-splash');
+      if (splash) splash.remove();
+    });
+  </script>
   <!-- PWA barcode scanner engine (BarcodeDetector + self-hosted zxing-wasm). Native app builds use Huawei Scan Kit instead. -->
   <script type="module" src="scanner/ts_scanner.js"></script>
   <script src="flutter_bootstrap.js" async></script>

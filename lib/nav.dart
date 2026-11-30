@@ -20,6 +20,7 @@ import 'package:pwa/pages/verify_email_code_page.dart';
 import 'package:pwa/pages/welcome_page.dart';
 import 'package:pwa/pages/xero_product_detail_page.dart';
 import 'package:pwa/pages/product_form_page.dart';
+import 'package:pwa/pages/stock_alerts_page.dart';
 import 'package:pwa/pages/stripe_checkout_success_page.dart';
 
 /// GoRouter configuration for app navigation
@@ -245,6 +246,12 @@ class AppRouter {
             key: const ValueKey('admin-dashboard'),
             child: AdminDashboardPage(appState: appState),
           ),
+          routes: [
+            GoRoute(
+              path: 'stock-alerts',
+              pageBuilder: (context, state) => const MaterialPage(child: StockAlertsPage()),
+            ),
+          ],
         ),
 
         // Stripe redirect return page (hosted checkout -> success_url)
@@ -284,6 +291,7 @@ class AppRoutes {
   }
   static const String account = '/app/account';
   static const String admin = '/admin';
+  static const String stockAlerts = '/admin/stock-alerts';
 
   /// Where a signed-in user should land. Admins open the admin panel.
   static String home({required bool isAdmin}) => isAdmin ? admin : cart;

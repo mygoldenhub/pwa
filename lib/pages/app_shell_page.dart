@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
+import 'package:pwa/components/check_stock_dialog.dart';
 
 class AppShellPage extends StatelessWidget {
   final StatefulNavigationShell navigationShell;
@@ -12,7 +13,7 @@ class AppShellPage extends StatelessWidget {
     return Scaffold(
       body: navigationShell,
       bottomNavigationBar: NavigationBar(
-        height: 72,
+        height: 80,
         backgroundColor: cs.surface,
         indicatorColor: cs.primaryContainer,
         destinations: [
@@ -31,9 +32,18 @@ class AppShellPage extends StatelessWidget {
             selectedIcon: Icon(Icons.person, color: cs.primary),
             label: 'Account',
           ),
+          NavigationDestination(
+            icon: Icon(Icons.inventory_2_outlined, color: cs.onSurfaceVariant),
+            selectedIcon: Icon(Icons.inventory_2, color: cs.primary),
+            label: 'Check stock',
+          ),
         ],
         selectedIndex: navigationShell.currentIndex,
         onDestinationSelected: (index) {
+          if (index == 3) {
+            showCheckStockDialog(context);
+            return;
+          }
           navigationShell.goBranch(index, initialLocation: index == navigationShell.currentIndex);
         },
       ),

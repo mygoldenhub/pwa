@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:supabase_flutter/supabase_flutter.dart' show PostgrestException;
 import 'package:pwa/app_state.dart';
+import 'package:pwa/components/stock_alert_button.dart';
 import 'package:pwa/nav.dart';
 import 'package:pwa/services/admin_dashboard_service.dart';
 import 'package:pwa/theme.dart';
@@ -13,6 +14,7 @@ enum AdminSection {
   users,
   pricing,
   products,
+  stock,
   invoices,
   announcements;
 
@@ -22,6 +24,7 @@ enum AdminSection {
         AdminSection.users => 'User Management',
         AdminSection.pricing => 'Customer Tiers & Pricing',
         AdminSection.products => 'Product Management',
+        AdminSection.stock => 'Stock Level',
         AdminSection.invoices => 'Invoice Management',
         AdminSection.announcements => 'Broadcast Announcements',
       };
@@ -30,6 +33,7 @@ enum AdminSection {
         AdminSection.users => Icons.group_outlined,
         AdminSection.pricing => Icons.sell_outlined,
         AdminSection.products => Icons.inventory_2_outlined,
+        AdminSection.stock => Icons.tune_outlined,
         AdminSection.invoices => Icons.receipt_long_outlined,
         AdminSection.announcements => Icons.campaign_outlined,
       };
@@ -69,6 +73,11 @@ class _AdminDashboardPageState extends State<AdminDashboardPage> {
   String? _savingUserId;
   String? _savingPricingId;
   String? _savingPricingField;
+  String? _savingStockId;
+  bool _selectingAllStock = false;
+  bool _savingBulkStock = false;
+  final Set<String> _selectedStockIds = {};
+  final _bulkStockController = TextEditingController();
   String? _formattingUserId;
   String? _removingUserId;
   String? _savingStatusUserId;
@@ -78,12 +87,14 @@ class _AdminDashboardPageState extends State<AdminDashboardPage> {
   List<AdminUserRecord> _users = [];
   List<AdminCustomerPricingRecord> _pricing = [];
   List<AdminProductRecord> _products = [];
+  List<AdminStockLevelRecord> _stockLevels = [];
   /// Sort column (display index) and direction per table; defaults match the original fixed order.
   final Map<AdminSection, ({int column, bool ascending})> _sorts = {
     // -1 = no column selected: newest sign-ups first, so new accounts awaiting approval are on top.
     AdminSection.users: (column: -1, ascending: false),
     AdminSection.pricing: (column: 0, ascending: true),
     AdminSection.products: (column: 1, ascending: true),
+    AdminSection.stock: (column: 1, ascending: true),
     AdminSection.invoices: (column: 5, ascending: false),
   };
   List<AdminInvoiceRecord> _invoices = [];
@@ -111,6 +122,7 @@ class _AdminDashboardPageState extends State<AdminDashboardPage> {
   void dispose() {
     _searchDebounce?.cancel();
     _searchController.dispose();
+    _bulkStockController.dispose();
     _titleController.dispose();
     _bodyController.dispose();
     super.dispose();
@@ -183,6 +195,17 @@ class _AdminDashboardPageState extends State<AdminDashboardPage> {
           if (!_isCurrent(section, token)) return;
           if (await _retreatIfPageIsEmpty(section, token, page, result.total)) return;
           setState(() => _products = result.rows);
+          _rememberPage(section, query, page, result.total);
+        case AdminSection.stock:
+          final result = await AdminDashboardService.listStockLevels(
+            page: page,
+            query: query,
+            sortColumn: sort.column < 0 ? 1 : sort.column,
+            ascending: sort.ascending,
+          );
+          if (!_isCurrent(section, token)) return;
+          if (await _retreatIfPageIsEmpty(section, token, page, result.total)) return;
+          setState(() => _stockLevels = result.rows);
           _rememberPage(section, query, page, result.total);
         case AdminSection.invoices:
           final result = await AdminDashboardService.listInvoices(
@@ -425,6 +448,186 @@ class _AdminDashboardPageState extends State<AdminDashboardPage> {
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
       ..showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  String _stockLevelLabel(double value) {
+    if (value == value.roundToDouble()) return value.toInt().toString();
+    return value.toString();
+  }
+
+  Widget _stockLevelControl(AdminStockLevelRecord row) {
+    return _StockLevelField(
+      key: ValueKey(row.id),
+      value: row.stockLevel,
+      saving: _savingStockId == row.id,
+      enabled: _savingStockId != row.id && !_savingBulkStock,
+      onSubmit: (raw) => _saveStockLevel(row, raw),
+    );
+  }
+
+  Widget _stockSelectCell(AdminStockLevelRecord row) {
+    final id = row.id;
+    final canSelect = id.isNotEmpty && id != '—' && !_savingBulkStock && !_selectingAllStock;
+    return Row(
+      children: [
+        SizedBox(
+          width: 24,
+          height: 24,
+          child: Checkbox(
+            value: _selectedStockIds.contains(id),
+            visualDensity: VisualDensity.compact,
+            materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            onChanged: canSelect
+                ? (value) {
+                    setState(() {
+                      if (value ?? false) {
+                        _selectedStockIds.add(id);
+                      } else {
+                        _selectedStockIds.remove(id);
+                      }
+                    });
+                  }
+                : null,
+          ),
+        ),
+        const SizedBox(width: 8),
+        Expanded(child: Text(row.code, overflow: TextOverflow.ellipsis)),
+      ],
+    );
+  }
+
+  Widget _stockBulkBar() {
+    final theme = Theme.of(context);
+    final selected = _selectedStockIds.length;
+    final busy = _savingBulkStock || _selectingAllStock;
+    return Wrap(
+      spacing: 12,
+      runSpacing: 8,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        OutlinedButton.icon(
+          onPressed: busy ? null : _selectAllStock,
+          icon: _selectingAllStock
+              ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+              : const Icon(Icons.select_all, size: 18),
+          label: const Text('Select all'),
+        ),
+        Text(
+          '$selected selected',
+          style: theme.textTheme.bodyMedium?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+        ),
+        if (selected > 0)
+          TextButton(
+            onPressed: busy ? null : () => setState(_selectedStockIds.clear),
+            child: const Text('Clear'),
+          ),
+        SizedBox(
+          width: 140,
+          child: TextField(
+            controller: _bulkStockController,
+            enabled: !_savingBulkStock,
+            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+            textInputAction: TextInputAction.done,
+            onSubmitted: (_) => _saveBulkStock(),
+            decoration: const InputDecoration(
+              isDense: true,
+              labelText: 'Stock level',
+              border: OutlineInputBorder(),
+            ),
+          ),
+        ),
+        FilledButton(
+          onPressed: selected == 0 || busy ? null : _saveBulkStock,
+          child: _savingBulkStock
+              ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+              : const Text('Update selected'),
+        ),
+      ],
+    );
+  }
+
+  Future<void> _selectAllStock() async {
+    if (_selectingAllStock || _savingBulkStock) return;
+    setState(() => _selectingAllStock = true);
+    try {
+      final ids = await AdminDashboardService.listStockLevelIds(query: _query);
+      if (!mounted) return;
+      setState(() {
+        _selectedStockIds
+          ..clear()
+          ..addAll(ids);
+      });
+      if (ids.isEmpty) _pricingError('No products to select.');
+    } catch (e) {
+      if (mounted) _pricingError(_message(e));
+    } finally {
+      if (mounted) setState(() => _selectingAllStock = false);
+    }
+  }
+
+  Future<void> _saveBulkStock() async {
+    if (_savingBulkStock || _selectedStockIds.isEmpty) return;
+    final parsed = double.tryParse(_bulkStockController.text.trim());
+    if (parsed == null || parsed < 0) {
+      _pricingError('Stock level must be 0 or more.');
+      return;
+    }
+    final ids = _selectedStockIds.toList();
+    setState(() => _savingBulkStock = true);
+    try {
+      await AdminDashboardService.saveStockLevels(itemIds: ids, stockLevel: parsed);
+      if (!mounted) return;
+      final chosen = ids.toSet();
+      setState(() {
+        _stockLevels = [
+          for (final item in _stockLevels)
+            if (chosen.contains(item.id)) item.copyWith(stockLevel: parsed) else item,
+        ];
+        _selectedStockIds.clear();
+        _savingBulkStock = false;
+      });
+      _bulkStockController.clear();
+      final count = ids.length;
+      _pricingNotice(
+        'Stock level is now ${_stockLevelLabel(parsed)} for $count ${count == 1 ? 'product' : 'products'}.',
+      );
+    } catch (e) {
+      if (mounted) _pricingError(_message(e));
+    } finally {
+      if (mounted && _savingBulkStock) setState(() => _savingBulkStock = false);
+    }
+  }
+
+  Future<bool> _saveStockLevel(AdminStockLevelRecord row, String raw) async {
+    if (_savingStockId != null) return true;
+    final parsed = double.tryParse(raw.trim());
+    if (parsed == null || parsed < 0) {
+      _pricingError('Stock level must be 0 or more.');
+      return false;
+    }
+    if (parsed == row.stockLevel) return true;
+    if (row.id.isEmpty || row.id == '—') return false;
+
+    setState(() => _savingStockId = row.id);
+    try {
+      await AdminDashboardService.saveStockLevel(itemId: row.id, stockLevel: parsed);
+      if (!mounted) return true;
+      final next = row.copyWith(stockLevel: parsed);
+      final who = row.name == '—' ? row.code : row.name;
+      setState(() {
+        _stockLevels = [for (final item in _stockLevels) if (item.id == row.id) next else item];
+        if (_savingStockId == row.id) _savingStockId = null;
+      });
+      _pricingNotice("$who's stock level is now ${_stockLevelLabel(parsed)}.");
+      return true;
+    } catch (e) {
+      if (mounted) _pricingError(_message(e));
+      return false;
+    } finally {
+      if (mounted && _savingStockId == row.id) {
+        setState(() => _savingStockId = null);
+      }
+    }
   }
 
   void _openProduct(AdminProductRecord product) {
@@ -716,6 +919,10 @@ class _AdminDashboardPageState extends State<AdminDashboardPage> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         _toolbar(count: total, showLoadingText: false),
+        if (_section == AdminSection.stock) ...[
+          const SizedBox(height: 12),
+          _stockBulkBar(),
+        ],
         if (_error != null) ...[
           const SizedBox(height: 12),
           _ErrorBanner(message: _error!),
@@ -877,6 +1084,7 @@ class _AdminDashboardPageState extends State<AdminDashboardPage> {
                       } else {
                         _announcementPage = 0;
                       }
+                      if (_section == AdminSection.stock) _selectedStockIds.clear();
                     });
                     if (_section == AdminSection.announcements) return;
                     _searchDebounce?.cancel();
@@ -910,6 +1118,7 @@ class _AdminDashboardPageState extends State<AdminDashboardPage> {
       AdminSection.users => const ['Name', 'Email', 'Company', 'Phone', 'Role', 'Status', 'Password', 'Account'],
       AdminSection.pricing => const ['Name', 'Email', 'Company', 'Credit plan', 'Credit used', 'Invoice terms'],
       AdminSection.products => const ['Code', 'Name', 'On hand', 'Price', 'Updated'],
+      AdminSection.stock => const ['Code', 'Name', 'On hand', 'Stock level'],
       AdminSection.invoices => const ['Number', 'Customer', 'Status', 'Total', 'Due', 'Issued'],
       AdminSection.announcements => const [],
     };
@@ -953,6 +1162,16 @@ class _AdminDashboardPageState extends State<AdminDashboardPage> {
               Text(product.stock),
               Text(product.price),
               Text(_formatDate(product.updatedAt)),
+            ],
+        ];
+      case AdminSection.stock:
+        return [
+          for (final row in _stockLevels)
+            [
+              _stockSelectCell(row),
+              Text(row.name),
+              Text(row.onHand),
+              _stockLevelControl(row),
             ],
         ];
       case AdminSection.invoices:
@@ -1153,6 +1372,7 @@ class _AdminHeader extends StatelessWidget {
                     // Phone widths: icon-only buttons (same actions, labels as tooltips) so the
                     // name/email column keeps room instead of being squeezed to nothing.
                     if (compact) ...[
+                      const StockAlertButton(),
                       IconButton(
                         tooltip: 'Open app',
                         onPressed: onOpenApp,
@@ -1164,6 +1384,7 @@ class _AdminHeader extends StatelessWidget {
                         icon: const Icon(Icons.logout, size: 18),
                       ),
                     ] else ...[
+                      const StockAlertButton(),
                       TextButton.icon(
                         onPressed: onOpenApp,
                         icon: const Icon(Icons.open_in_new, size: 18),
@@ -1200,6 +1421,111 @@ class _AdminHeader extends StatelessWidget {
           ),
         ),
       ),
+    );
+  }
+}
+
+class _StockLevelField extends StatefulWidget {
+  final double value;
+  final bool saving;
+  final bool enabled;
+  final Future<bool> Function(String raw) onSubmit;
+
+  const _StockLevelField({
+    super.key,
+    required this.value,
+    required this.saving,
+    required this.enabled,
+    required this.onSubmit,
+  });
+
+  @override
+  State<_StockLevelField> createState() => _StockLevelFieldState();
+}
+
+class _StockLevelFieldState extends State<_StockLevelField> {
+  late final TextEditingController _controller;
+  late final FocusNode _focus;
+  bool _committing = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = TextEditingController(text: _label(widget.value));
+    _focus = FocusNode()..addListener(_onFocus);
+  }
+
+  @override
+  void didUpdateWidget(covariant _StockLevelField oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!_focus.hasFocus && oldWidget.value != widget.value) {
+      _controller.text = _label(widget.value);
+    }
+  }
+
+  @override
+  void dispose() {
+    _focus
+      ..removeListener(_onFocus)
+      ..dispose();
+    _controller.dispose();
+    super.dispose();
+  }
+
+  String _label(double value) {
+    if (value == value.roundToDouble()) return value.toInt().toString();
+    return value.toString();
+  }
+
+  void _onFocus() {
+    if (_focus.hasFocus || !mounted) return;
+    _commit();
+  }
+
+  Future<void> _commit() async {
+    if (_committing || widget.saving) return;
+    final raw = _controller.text.trim();
+    final parsed = double.tryParse(raw);
+    if (parsed != null && parsed == widget.value) {
+      _controller.text = _label(widget.value);
+      return;
+    }
+    _committing = true;
+    try {
+      final ok = await widget.onSubmit(raw);
+      if (!mounted) return;
+      if (!ok) _controller.text = _label(widget.value);
+    } finally {
+      _committing = false;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      children: [
+        SizedBox(
+          width: 96,
+          child: TextField(
+            controller: _controller,
+            focusNode: _focus,
+            enabled: widget.enabled,
+            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+            textInputAction: TextInputAction.done,
+            onSubmitted: (_) => _commit(),
+            style: Theme.of(context).textTheme.bodyMedium,
+            decoration: const InputDecoration(
+              isDense: true,
+              contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              border: OutlineInputBorder(),
+            ),
+          ),
+        ),
+        if (widget.saving) ...[
+          const SizedBox(width: 8),
+          const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2)),
+        ],
+      ],
     );
   }
 }
@@ -2657,6 +2983,12 @@ String _message(Object error) {
   }
   if (lower.contains('credit_used')) {
     return 'Credit used is not set up yet. Run supabase/migrations/0018_users_credit_used.sql in the Supabase SQL editor.';
+  }
+  if (lower.contains('admin_set_stock_levels')) {
+    return 'Updating several stock levels is not set up yet. Run supabase/migrations/0024_admin_set_stock_levels.sql in the Supabase SQL editor.';
+  }
+  if (lower.contains('stock_level') || lower.contains('admin_set_stock_level')) {
+    return 'Stock level is not set up yet. Run supabase/migrations/0023_xero_products_stock_level.sql in the Supabase SQL editor.';
   }
   if (lower.contains('discount_level')) {
     return 'Discount level has been removed. Run supabase/migrations/0020_drop_discount_level.sql in the Supabase SQL editor.';
