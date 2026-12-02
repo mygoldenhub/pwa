@@ -144,6 +144,91 @@ class _ProductsPageState extends State<ProductsPage> {
   final Map<String, int> _qtyOverrides = <String, int>{};
   final Set<String> _pendingRemovals = <String>{};
 
+  // The cart branch stays mounted in the shell, so the stream can miss rows
+  // that were added on another screen. Reload from the table whenever the
+  // cart page becomes the current page.
+  List<CartItem>? _cartItems;
+  Object? _cartError;
+  bool _cartReady = false;
+  bool _cartLoading = true;
+  bool _ignoreStream = false;
+  StreamSubscription<List<CartItem>>? _cartSub;
+  GoRouter? _router;
+  String? _lastPath;
+  int _cartLoad = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _cartSub = CartService.streamMyCart().listen((items) {
+      if (!mounted || _ignoreStream) return;
+      final load = _cartLoad;
+      setState(() {
+        if (load != _cartLoad || _ignoreStream) return;
+        _cartItems = items;
+        _cartReady = true;
+        _cartError = null;
+      });
+    }, onError: (Object e) {
+      debugPrint('ProductsPage(cart): stream error: $e');
+      if (!mounted || _cartItems != null) return;
+      setState(() {
+        _cartError = e;
+        _cartReady = true;
+      });
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _router = GoRouter.of(context);
+      _lastPath = _router!.state.uri.path;
+      _router!.routerDelegate.addListener(_onRouter);
+      if (_lastPath == AppRoutes.cart) _reloadCart();
+    });
+  }
+
+  @override
+  void dispose() {
+    _router?.routerDelegate.removeListener(_onRouter);
+    _cartSub?.cancel();
+    super.dispose();
+  }
+
+  void _onRouter() {
+    if (!mounted) return;
+    final path = GoRouter.of(context).state.uri.path;
+    final openedCart = path == AppRoutes.cart && _lastPath != AppRoutes.cart;
+    _lastPath = path;
+    if (openedCart) _reloadCart();
+  }
+
+  Future<void> _reloadCart() async {
+    final load = ++_cartLoad;
+    _ignoreStream = true;
+    if (mounted) setState(() => _cartLoading = true);
+    try {
+      final items = await CartService.listMyCart();
+      if (!mounted || load != _cartLoad) return;
+      setState(() {
+        _cartItems = items;
+        _cartReady = true;
+        _cartLoading = false;
+        _cartError = null;
+        _qtyOverrides.clear();
+        _pendingRemovals.clear();
+      });
+    } catch (e) {
+      debugPrint('ProductsPage(cart): reload failed: $e');
+      if (!mounted || load != _cartLoad) return;
+      setState(() {
+        _cartLoading = false;
+        _cartReady = true;
+        if (_cartItems == null) _cartError = e;
+      });
+    } finally {
+      if (load == _cartLoad) _ignoreStream = false;
+    }
+  }
+
   void _showSavedNotification() {
     final cs = Theme.of(context).colorScheme;
     ScaffoldMessenger.of(context)
@@ -660,14 +745,12 @@ class _ProductsPageState extends State<ProductsPage> {
           child: Column(
             children: [
               Expanded(
-                child: StreamBuilder<List<CartItem>>(
-                  stream: CartService.streamMyCart(),
-                  builder: (context, snap) {
-                    if (snap.connectionState == ConnectionState.waiting) {
+                child: Builder(
+                  builder: (context) {
+                    if (_cartLoading || (!_cartReady && _cartItems == null)) {
                       return const Center(child: CircularProgressIndicator());
                     }
-                    if (snap.hasError) {
-                      debugPrint('ProductsPage(cart): stream error: ${snap.error}');
+                    if (_cartError != null && _cartItems == null) {
                       return _EmptyState(
                         title: 'Couldn\'t load cart',
                         subtitle: 'Please try again. If this keeps happening, check your Supabase RLS policies.',
@@ -675,7 +758,7 @@ class _ProductsPageState extends State<ProductsPage> {
                       );
                     }
 
-                    final rawItems = (snap.data ?? <CartItem>[]);
+                    final rawItems = _cartItems ?? <CartItem>[];
 
                     // If the stream has removed items we optimistically hid, drop them from the pending set.
                     final rawIds = rawItems.map((e) => e.id).toSet();

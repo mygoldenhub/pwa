@@ -24,6 +24,19 @@ class CartService {
         .map((rows) => rows.map(CartItem.fromRow).toList());
   }
 
+  /// One-shot read of the signed-in user's cart, newest change first.
+  static Future<List<CartItem>> listMyCart() async {
+    final userId = _requireUserId();
+    final rows = await SupabaseConfig.client
+        .from(table)
+        .select()
+        .eq('user_id', userId)
+        .order('updated_at', ascending: false);
+    return (rows as List)
+        .map((row) => CartItem.fromRow(Map<String, dynamic>.from(row as Map)))
+        .toList();
+  }
+
   /// Adds or updates the item for the current user.
   ///
   /// By default this *sets* the quantity to the chosen amount (not increments).

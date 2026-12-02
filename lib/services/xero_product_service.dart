@@ -336,6 +336,33 @@ class XeroProductService {
     await SupabaseConfig.client.rpc('apply_paid_invoice_stock', params: {'lines': lines});
   }
 
+  /// Products whose name or code contains [query]. Used for Check stock hints.
+  /// [offset] skips products already shown so the next page can be appended.
+  static Future<List<XeroProduct>> searchByNameOrCode(String query, {int limit = 20, int offset = 0}) async {
+    final cleaned = query.trim().replaceAll(RegExp(r'[%*,()"]'), ' ').replaceAll(RegExp(r'\s+'), ' ').trim();
+    if (cleaned.isEmpty) return [];
+    final pattern = '"%$cleaned%"';
+    final filter = 'name.ilike.$pattern,code.ilike.$pattern';
+    final from = offset < 0 ? 0 : offset;
+    final to = from + (limit < 1 ? 1 : limit) - 1;
+    try {
+      final rows = await SupabaseService.from(_table)
+          .select(_selectFullNew)
+          .or(filter)
+          .not('name', 'ilike', '%[Archived]%')
+          .order('name', ascending: true)
+          .order('item_id', ascending: true)
+          .range(from, to);
+      return (rows as List)
+          .map((row) => XeroProduct.fromRow(Map<String, dynamic>.from(row as Map)))
+          .where((p) => p.xeroItemId.isNotEmpty && p.name.trim().isNotEmpty && !_isArchivedName(p.name))
+          .toList();
+    } catch (e) {
+      debugPrint('XeroProductService.searchByNameOrCode failed: $e');
+      return [];
+    }
+  }
+
   /// Exact product code, or exact product name if the code does not match.
   /// Matching ignores letter case. `%` in the text is not treated as a wildcard.
   static Future<XeroProduct?> findByExactNameOrCode(String raw) async {
