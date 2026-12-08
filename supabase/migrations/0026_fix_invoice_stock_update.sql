@@ -70,7 +70,7 @@ begin
       did_update := found;
     end if;
 
-    if did_update and new_qty is not null and min_level is not null and new_qty < min_level then
+    if did_update and new_qty is not null and min_level is not null and new_qty <= min_level then
       if new_qty = trunc(new_qty) then
         qty_text := to_char(new_qty, 'FM999999999999');
       else

@@ -7,8 +7,8 @@ import 'package:pwa/services/admin_dashboard_service.dart';
 import 'package:pwa/supabase/supabase_config.dart';
 import 'package:pwa/utils/app_time.dart';
 
-/// Admin-dashboard bell for low-stock notices created when an invoice drops on-hand stock
-/// below the product's stock level.
+/// Admin-dashboard bell for low-stock notices created when an invoice leaves on-hand stock
+/// at or below the product's stock level.
 class StockAlertButton extends StatefulWidget {
   const StockAlertButton({super.key});
 
