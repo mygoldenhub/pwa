@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:supabase_flutter/supabase_flutter.dart' show PostgrestException;
 import 'package:pwa/app_state.dart';
+import 'package:pwa/components/purchase_order_dialog.dart';
 import 'package:pwa/components/stock_alert_button.dart';
 import 'package:pwa/nav.dart';
 import 'package:pwa/services/admin_dashboard_service.dart';
@@ -15,6 +16,7 @@ enum AdminSection {
   pricing,
   products,
   stock,
+  purchaseOrders,
   invoices,
   announcements;
 
@@ -25,6 +27,7 @@ enum AdminSection {
         AdminSection.pricing => 'Customer Tiers & Pricing',
         AdminSection.products => 'Product Management',
         AdminSection.stock => 'Stock Level',
+        AdminSection.purchaseOrders => 'Purchase Order',
         AdminSection.invoices => 'Invoice Management',
         AdminSection.announcements => 'Broadcast Announcements',
       };
@@ -34,6 +37,7 @@ enum AdminSection {
         AdminSection.pricing => Icons.sell_outlined,
         AdminSection.products => Icons.inventory_2_outlined,
         AdminSection.stock => Icons.tune_outlined,
+        AdminSection.purchaseOrders => Icons.shopping_bag_outlined,
         AdminSection.invoices => Icons.receipt_long_outlined,
         AdminSection.announcements => Icons.campaign_outlined,
       };
@@ -88,6 +92,7 @@ class _AdminDashboardPageState extends State<AdminDashboardPage> {
   List<AdminCustomerPricingRecord> _pricing = [];
   List<AdminProductRecord> _products = [];
   List<AdminStockLevelRecord> _stockLevels = [];
+  List<AdminPurchaseOrderRecord> _purchaseOrders = [];
   /// Sort column (display index) and direction per table; defaults match the original fixed order.
   final Map<AdminSection, ({int column, bool ascending})> _sorts = {
     // -1 = no column selected: newest sign-ups first, so new accounts awaiting approval are on top.
@@ -95,6 +100,7 @@ class _AdminDashboardPageState extends State<AdminDashboardPage> {
     AdminSection.pricing: (column: 0, ascending: true),
     AdminSection.products: (column: 1, ascending: true),
     AdminSection.stock: (column: 1, ascending: true),
+    AdminSection.purchaseOrders: (column: 8, ascending: false),
     AdminSection.invoices: (column: 5, ascending: false),
   };
   List<AdminInvoiceRecord> _invoices = [];
@@ -206,6 +212,17 @@ class _AdminDashboardPageState extends State<AdminDashboardPage> {
           if (!_isCurrent(section, token)) return;
           if (await _retreatIfPageIsEmpty(section, token, page, result.total)) return;
           setState(() => _stockLevels = result.rows);
+          _rememberPage(section, query, page, result.total);
+        case AdminSection.purchaseOrders:
+          final result = await AdminDashboardService.listPurchaseOrders(
+            page: page,
+            query: query,
+            sortColumn: sort.column < 0 ? 6 : sort.column,
+            ascending: sort.ascending,
+          );
+          if (!_isCurrent(section, token)) return;
+          if (await _retreatIfPageIsEmpty(section, token, page, result.total)) return;
+          setState(() => _purchaseOrders = result.rows);
           _rememberPage(section, query, page, result.total);
         case AdminSection.invoices:
           final result = await AdminDashboardService.listInvoices(
@@ -856,6 +873,14 @@ class _AdminDashboardPageState extends State<AdminDashboardPage> {
     }
   }
 
+  Future<void> _startPurchaseOrder() async {
+    final bought = await showPurchaseOrderFlow(context);
+    if (!mounted || !bought) return;
+    await _ensureLoaded(AdminSection.purchaseOrders, force: true);
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Purchase saved.')));
+  }
+
   Future<void> _signOut() async {
     await widget.appState.auth.signOut();
     if (mounted) context.go(AppRoutes.login);
@@ -933,7 +958,13 @@ class _AdminDashboardPageState extends State<AdminDashboardPage> {
             children: [
               Positioned.fill(
                 child: rows.isEmpty
-                    ? (_loading ? const SizedBox.shrink() : const _EmptyState(message: 'Nothing matches this view.'))
+                    ? (_loading
+                        ? const SizedBox.shrink()
+                        : _EmptyState(
+                            message: _section == AdminSection.purchaseOrders && _query.isEmpty
+                                ? 'No purchase orders yet.'
+                                : 'Nothing matches this view.',
+                          ))
                     : _AdminDataTable(
                         columns: _columnLabels(),
                         rows: rows,
@@ -1070,6 +1101,13 @@ class _AdminDashboardPageState extends State<AdminDashboardPage> {
         Row(
           mainAxisSize: MainAxisSize.min,
           children: [
+            if (_section == AdminSection.purchaseOrders) ...[
+              FilledButton(
+                onPressed: _loading ? null : _startPurchaseOrder,
+                child: const Text('Purchase Order'),
+              ),
+              const SizedBox(width: 8),
+            ],
             // Flexible lets the 280px search field shrink on phone widths.
             Flexible(
               child: SizedBox(
@@ -1119,6 +1157,7 @@ class _AdminDashboardPageState extends State<AdminDashboardPage> {
       AdminSection.pricing => const ['Name', 'Email', 'Company', 'Credit plan', 'Credit used', 'Invoice terms'],
       AdminSection.products => const ['Code', 'Name', 'On hand', 'Price', 'Updated'],
       AdminSection.stock => const ['Code', 'Name', 'On hand', 'Stock level'],
+      AdminSection.purchaseOrders => const ['Order reference', 'Code', 'Name', 'Purchased count', 'Price', 'Cost', 'Supplier', 'Who ordered', 'Ordered time'],
       AdminSection.invoices => const ['Number', 'Customer', 'Status', 'Total', 'Due', 'Issued'],
       AdminSection.announcements => const [],
     };
@@ -1172,6 +1211,21 @@ class _AdminDashboardPageState extends State<AdminDashboardPage> {
               Text(row.name),
               Text(row.onHand),
               _stockLevelControl(row),
+            ],
+        ];
+      case AdminSection.purchaseOrders:
+        return [
+          for (final order in _purchaseOrders)
+            [
+              Text(order.reference),
+              Text(order.code),
+              Text(order.name),
+              Text(order.quantity),
+              Text(order.price),
+              Text(order.cost),
+              Text(order.supplier),
+              Text(order.orderedBy),
+              Text(AppTime.formatDateTime(order.orderedAt)),
             ],
         ];
       case AdminSection.invoices:
@@ -2986,6 +3040,18 @@ String _message(Object error) {
   }
   if (lower.contains('admin_set_stock_levels')) {
     return 'Updating several stock levels is not set up yet. Run supabase/migrations/0024_admin_set_stock_levels.sql in the Supabase SQL editor.';
+  }
+  if (lower.contains('supplier_contact_id') ||
+      lower.contains('supplier_name') ||
+      lower.contains('purchase_orders.cost') ||
+      lower.contains('admin_create_purchase_order')) {
+    return 'Supplier and order cost are not set up yet. Run supabase/migrations/0033_purchase_order_supplier_cost.sql in the Supabase SQL editor.';
+  }
+  if (lower.contains('order_reference')) {
+    return 'Order reference is not set up yet. Run supabase/migrations/0030_purchase_order_reference.sql in the Supabase SQL editor.';
+  }
+  if (lower.contains('purchase_orders')) {
+    return 'Purchase orders are not set up yet. Run supabase/migrations/0028_purchase_orders.sql in the Supabase SQL editor.';
   }
   if (lower.contains('stock_level') || lower.contains('admin_set_stock_level')) {
     return 'Stock level is not set up yet. Run supabase/migrations/0023_xero_products_stock_level.sql in the Supabase SQL editor.';

@@ -22,6 +22,12 @@ entrypoint = "./functions/xero_upsert_contact_cc/index.ts"
 # static_files = [ "./functions/xero_upsert_contact_cc/*.html" ]
 
 
+[functions.sync_xero_suppliers]
+enabled = true
+verify_jwt = false
+import_map = "./functions/sync_xero_suppliers/deno.json"
+entrypoint = "./functions/sync_xero_suppliers/index.ts"
+
 [functions.get-all-xero-items]
 enabled = true
 verify_jwt = false

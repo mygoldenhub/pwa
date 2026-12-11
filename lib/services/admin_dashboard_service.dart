@@ -141,6 +141,39 @@ class AdminProductRecord {
   });
 }
 
+class AdminSupplierOption {
+  final String id;
+  final String name;
+
+  const AdminSupplierOption({required this.id, required this.name});
+}
+
+class AdminPurchaseOrderRecord {
+  final String id;
+  final String reference;
+  final String code;
+  final String name;
+  final String quantity;
+  final String price;
+  final String cost;
+  final String supplier;
+  final String orderedBy;
+  final DateTime? orderedAt;
+
+  const AdminPurchaseOrderRecord({
+    required this.id,
+    required this.reference,
+    required this.code,
+    required this.name,
+    required this.quantity,
+    required this.price,
+    required this.cost,
+    required this.supplier,
+    required this.orderedBy,
+    required this.orderedAt,
+  });
+}
+
 class AdminInvoiceRecord {
   final String id;
   final String number;
@@ -375,6 +408,8 @@ class AdminDashboardService {
       tieBreaker: 'item_id',
       page: page,
       orFilter: _stockLevelWordFilter(query),
+      notIlikeColumn: 'name',
+      notIlikePattern: '%[Archived]%',
     );
     return AdminPage(rows: result.rows.map(_stockLevelFromRow).toList(), total: result.total);
   }
@@ -388,6 +423,7 @@ class AdminDashboardService {
     while (true) {
       dynamic request = SupabaseConfig.client.from('xero_products').select('item_id');
       if (filter != null && filter.isNotEmpty) request = request.or(filter);
+      request = request.not('name', 'ilike', '%[Archived]%');
       request = request.order('item_id', ascending: true).range(offset, offset + chunk - 1);
       final raw = await request;
       final rows = (raw as List).cast<Map<String, dynamic>>();
@@ -524,6 +560,58 @@ class AdminDashboardService {
       }
     }
     throw lastError ?? 'Product not found.';
+  }
+
+  /// [sortColumn] indexes Order reference, Code, Name, Purchased count, Price, Cost, Supplier, Who ordered, Ordered time.
+  static Future<AdminPage<AdminPurchaseOrderRecord>> listPurchaseOrders({
+    required int page,
+    String query = '',
+    int sortColumn = 8,
+    bool ascending = false,
+  }) async {
+    const columns = ['order_reference', 'product_code', 'product_name', 'quantity', 'price', 'cost', 'supplier_name', 'ordered_by_name', 'ordered_at'];
+    final result = await _fetchPage(
+      table: 'purchase_orders',
+      select: 'id, order_reference, product_code, product_name, quantity, price, cost, supplier_name, ordered_by_name, ordered_at',
+      orderBy: _pick(columns, sortColumn),
+      ascending: ascending,
+      tieBreaker: 'id',
+      page: page,
+      orFilter: _orIlike(query, const ['order_reference', 'product_code', 'product_name', 'supplier_name', 'ordered_by_name']),
+    );
+    return AdminPage(rows: result.rows.map(_purchaseOrderFromRow).toList(), total: result.total);
+  }
+
+  /// Supplier names for the purchase form. Ordered by name.
+  static Future<List<AdminSupplierOption>> listSuppliers() async {
+    final rows = await SupabaseConfig.client.from('xero_suppliers').select('contact_id, name').order('name', ascending: true).limit(1000);
+    final suppliers = <AdminSupplierOption>[];
+    for (final row in rows as List) {
+      final map = Map<String, dynamic>.from(row as Map);
+      final id = _text(map['contact_id'], fallback: '');
+      final name = _text(map['name'], fallback: '');
+      if (id.isEmpty || name.isEmpty) continue;
+      suppliers.add(AdminSupplierOption(id: id, name: name));
+    }
+    return suppliers;
+  }
+
+  /// Records a purchase for [itemId]. Does not change the product's on-hand stock.
+  static Future<void> createPurchaseOrder({
+    required String itemId,
+    required double quantity,
+    required String reference,
+    required String supplierId,
+  }) async {
+    await SupabaseConfig.client.rpc(
+      'admin_create_purchase_order',
+      params: {
+        'target_item_id': itemId,
+        'purchase_quantity': quantity,
+        'order_reference': reference,
+        'supplier_id': supplierId,
+      },
+    );
   }
 
   /// [sortColumn] indexes the display columns: Number, Customer, Status, Total, Due, Issued.
@@ -736,12 +824,17 @@ class AdminDashboardService {
     String? orFilter,
     String? eqColumn,
     Object? eqValue,
+    String? notIlikeColumn,
+    String? notIlikePattern,
   }) async {
     final from = page * pageSize;
     final to = from + pageSize - 1;
     dynamic query = SupabaseConfig.client.from(table).select(select);
     if (eqColumn != null) query = query.eq(eqColumn, eqValue);
     if (orFilter != null && orFilter.isNotEmpty) query = query.or(orFilter);
+    if (notIlikeColumn != null && notIlikePattern != null) {
+      query = query.not(notIlikeColumn, 'ilike', notIlikePattern);
+    }
     query = query.order(orderBy, ascending: ascending);
     // A unique secondary key keeps page boundaries stable when sort values repeat.
     if (tieBreaker != null) query = query.order(tieBreaker, ascending: true);
@@ -839,6 +932,27 @@ class AdminDashboardService {
       stock: stock == null ? '—' : _text(stock),
       price: price,
       updatedAt: _date(row['updated_date_utc'] ?? row['updated_at']),
+    );
+  }
+
+  static String _dollar(dynamic value) {
+    final amount = value is num ? value.toDouble() : double.tryParse(value?.toString() ?? '');
+    if (amount == null) return '—';
+    return '\$${amount.toStringAsFixed(2)}';
+  }
+
+  static AdminPurchaseOrderRecord _purchaseOrderFromRow(Map<String, dynamic> row) {
+    return AdminPurchaseOrderRecord(
+      id: _text(row['id']),
+      reference: _text(row['order_reference'], fallback: '—'),
+      code: _text(row['product_code'], fallback: '—'),
+      name: _text(row['product_name'], fallback: '—'),
+      quantity: _qtyLabel(row['quantity']),
+      price: _dollar(row['price']),
+      cost: _dollar(row['cost']),
+      supplier: _text(row['supplier_name'], fallback: '—'),
+      orderedBy: _text(row['ordered_by_name'], fallback: '—'),
+      orderedAt: _date(row['ordered_at']),
     );
   }
 
