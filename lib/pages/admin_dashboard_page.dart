@@ -100,7 +100,7 @@ class _AdminDashboardPageState extends State<AdminDashboardPage> {
     AdminSection.pricing: (column: 0, ascending: true),
     AdminSection.products: (column: 1, ascending: true),
     AdminSection.stock: (column: 1, ascending: true),
-    AdminSection.purchaseOrders: (column: 8, ascending: false),
+    AdminSection.purchaseOrders: (column: 9, ascending: false),
     AdminSection.invoices: (column: 5, ascending: false),
   };
   List<AdminInvoiceRecord> _invoices = [];
@@ -663,6 +663,13 @@ class _AdminDashboardPageState extends State<AdminDashboardPage> {
     );
   }
 
+  void _openPurchaseOrder(AdminPurchaseOrderRecord order) {
+    showDialog<void>(
+      context: context,
+      builder: (context) => _PurchaseOrderDetailDialog(order: order),
+    );
+  }
+
   Future<void> _formatPassword(AdminUserRecord user) async {
     if (_formattingUserId != null) return;
     const password = AdminDashboardService.defaultPassword;
@@ -873,12 +880,251 @@ class _AdminDashboardPageState extends State<AdminDashboardPage> {
     }
   }
 
+  Widget _purchaseOrderActions(AdminPurchaseOrderRecord order) {
+    final cs = Theme.of(context).colorScheme;
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        IconButton(
+          tooltip: 'Pay',
+          visualDensity: VisualDensity.compact,
+          padding: EdgeInsets.zero,
+          constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+          onPressed: () => _confirmPayPurchaseOrder(order),
+          icon: const Icon(Icons.payments_outlined, size: 20),
+        ),
+        IconButton(
+          tooltip: 'Approve',
+          visualDensity: VisualDensity.compact,
+          padding: EdgeInsets.zero,
+          constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+          onPressed: () => _confirmApprovePurchaseOrder(order),
+          icon: Icon(Icons.check, size: 22, color: cs.primary),
+        ),
+        IconButton(
+          tooltip: 'Edit',
+          visualDensity: VisualDensity.compact,
+          padding: EdgeInsets.zero,
+          constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+          onPressed: () => _editPurchaseOrder(order),
+          icon: const Icon(Icons.edit_outlined, size: 20),
+        ),
+        IconButton(
+          tooltip: 'Delete',
+          visualDensity: VisualDensity.compact,
+          padding: EdgeInsets.zero,
+          constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+          onPressed: () => _confirmDeletePurchaseOrder(order),
+          icon: Icon(Icons.delete_outline, size: 20, color: cs.error.withValues(alpha: 0.85)),
+        ),
+      ],
+    );
+  }
+
+  Future<void> _editPurchaseOrder(AdminPurchaseOrderRecord order) async {
+    final updated = await showEditPurchaseOrder(context, order);
+    if (!mounted || !updated) return;
+    await _ensureLoaded(AdminSection.purchaseOrders, force: true);
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Successfully updated order!')));
+  }
+
+  Future<void> _confirmPayPurchaseOrder(AdminPurchaseOrderRecord order) async {
+    final label = order.orderNum == '—' ? order.reference : order.orderNum;
+    final outcome = await showDialog<Object?>(
+      context: context,
+      builder: (dialogContext) {
+        var paying = false;
+        return StatefulBuilder(
+          builder: (context, setDialogState) {
+            Future<void> startPay() async {
+              setDialogState(() => paying = true);
+              try {
+                await AdminDashboardService.payPurchaseOrder(
+                  purchaseId: order.id,
+                  orderId: order.externalOrderId,
+                );
+                if (!mounted) return;
+                await _ensureLoaded(AdminSection.purchaseOrders, force: true);
+                if (dialogContext.mounted) Navigator.of(dialogContext).pop(true);
+              } catch (e) {
+                if (dialogContext.mounted) Navigator.of(dialogContext).pop(e);
+              }
+            }
+
+            return PopScope(
+              canPop: !paying,
+              child: AlertDialog(
+                title: const Text('Pay purchase order?'),
+                content: paying
+                    ? const SizedBox(
+                        height: 48,
+                        child: Center(
+                          child: SizedBox(
+                            width: 28,
+                            height: 28,
+                            child: CircularProgressIndicator(strokeWidth: 2.5),
+                          ),
+                        ),
+                      )
+                    : Text('$label will be sent for payment.'),
+                actions: [
+                  FilledButton(
+                    onPressed: paying ? null : startPay,
+                    child: const Text('Pay'),
+                  ),
+                  TextButton(
+                    onPressed: paying ? null : () => Navigator.of(context).pop(false),
+                    child: const Text('Cancel'),
+                  ),
+                ],
+              ),
+            );
+          },
+        );
+      },
+    );
+    if (!mounted || outcome == null || outcome == false) return;
+    if (outcome == true) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Successfully paid order!')));
+      return;
+    }
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(_message(outcome))));
+  }
+
+  Future<void> _confirmApprovePurchaseOrder(AdminPurchaseOrderRecord order) async {
+    final label = order.orderNum == '—' ? order.reference : order.orderNum;
+    final outcome = await showDialog<Object?>(
+      context: context,
+      builder: (dialogContext) {
+        var approving = false;
+        return StatefulBuilder(
+          builder: (context, setDialogState) {
+            Future<void> startApprove() async {
+              setDialogState(() => approving = true);
+              try {
+                await AdminDashboardService.approvePurchaseOrder(
+                  purchaseId: order.id,
+                  orderId: order.externalOrderId,
+                );
+                if (!mounted) return;
+                await _ensureLoaded(AdminSection.purchaseOrders, force: true);
+                if (dialogContext.mounted) Navigator.of(dialogContext).pop(true);
+              } catch (e) {
+                if (dialogContext.mounted) Navigator.of(dialogContext).pop(e);
+              }
+            }
+
+            return PopScope(
+              canPop: !approving,
+              child: AlertDialog(
+                title: const Text('Approve purchase order?'),
+                content: approving
+                    ? const SizedBox(
+                        height: 48,
+                        child: Center(
+                          child: SizedBox(
+                            width: 28,
+                            height: 28,
+                            child: CircularProgressIndicator(strokeWidth: 2.5),
+                          ),
+                        ),
+                      )
+                    : Text('$label will be sent for approval.'),
+                actions: [
+                  FilledButton(
+                    onPressed: approving ? null : startApprove,
+                    child: const Text('Approve'),
+                  ),
+                  TextButton(
+                    onPressed: approving ? null : () => Navigator.of(context).pop(false),
+                    child: const Text('Cancel'),
+                  ),
+                ],
+              ),
+            );
+          },
+        );
+      },
+    );
+    if (!mounted || outcome == null || outcome == false) return;
+    if (outcome == true) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Successfully approved order!')));
+      return;
+    }
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(_message(outcome))));
+  }
+
+  Future<void> _confirmDeletePurchaseOrder(AdminPurchaseOrderRecord order) async {
+    final label = order.orderNum == '—' ? order.reference : order.orderNum;
+    final outcome = await showDialog<Object?>(
+      context: context,
+      builder: (dialogContext) {
+        var deleting = false;
+        return StatefulBuilder(
+          builder: (context, setDialogState) {
+            Future<void> startDelete() async {
+              setDialogState(() => deleting = true);
+              try {
+                await AdminDashboardService.deletePurchaseOrder(
+                  purchaseId: order.id,
+                  orderId: order.externalOrderId,
+                );
+                if (!mounted) return;
+                await _ensureLoaded(AdminSection.purchaseOrders, force: true);
+                if (dialogContext.mounted) Navigator.of(dialogContext).pop(true);
+              } catch (e) {
+                if (dialogContext.mounted) Navigator.of(dialogContext).pop(e);
+              }
+            }
+
+            return PopScope(
+              canPop: !deleting,
+              child: AlertDialog(
+                title: const Text('Delete purchase order?'),
+                content: deleting
+                    ? const SizedBox(
+                        height: 48,
+                        child: Center(
+                          child: SizedBox(
+                            width: 28,
+                            height: 28,
+                            child: CircularProgressIndicator(strokeWidth: 2.5),
+                          ),
+                        ),
+                      )
+                    : Text('$label will be sent for deletion.'),
+                actions: [
+                  FilledButton(
+                    style: FilledButton.styleFrom(backgroundColor: Theme.of(context).colorScheme.error),
+                    onPressed: deleting ? null : startDelete,
+                    child: const Text('Delete'),
+                  ),
+                  TextButton(
+                    onPressed: deleting ? null : () => Navigator.of(context).pop(false),
+                    child: const Text('Cancel'),
+                  ),
+                ],
+              ),
+            );
+          },
+        );
+      },
+    );
+    if (!mounted || outcome == null || outcome == false) return;
+    if (outcome == true) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Successfully deleted order!')));
+      return;
+    }
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(_message(outcome))));
+  }
+
   Future<void> _startPurchaseOrder() async {
     final bought = await showPurchaseOrderFlow(context);
     if (!mounted || !bought) return;
     await _ensureLoaded(AdminSection.purchaseOrders, force: true);
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Purchase saved.')));
+    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Successfully Created Order!')));
   }
 
   Future<void> _signOut() async {
@@ -971,10 +1217,15 @@ class _AdminDashboardPageState extends State<AdminDashboardPage> {
                         sortColumn: _sorts[_section]?.column,
                         sortAscending: _sorts[_section]?.ascending ?? true,
                         onSort: _loading ? null : _sortBy,
-                        unsortableColumns: _section == AdminSection.users ? const {6, 7} : const {},
+                        unsortableColumns: switch (_section) {
+                          AdminSection.users => const {6, 7},
+                          AdminSection.purchaseOrders => const {11},
+                          _ => const {},
+                        },
                         onRowTap: switch (_section) {
                           AdminSection.products => (index) => _openProduct(_products[index]),
                           AdminSection.invoices => (index) => _openInvoice(_invoices[index]),
+                          AdminSection.purchaseOrders => (index) => _openPurchaseOrder(_purchaseOrders[index]),
                           _ => null,
                         },
                       ),
@@ -1157,7 +1408,7 @@ class _AdminDashboardPageState extends State<AdminDashboardPage> {
       AdminSection.pricing => const ['Name', 'Email', 'Company', 'Credit plan', 'Credit used', 'Invoice terms'],
       AdminSection.products => const ['Code', 'Name', 'On hand', 'Price', 'Updated'],
       AdminSection.stock => const ['Code', 'Name', 'On hand', 'Stock level'],
-      AdminSection.purchaseOrders => const ['Order reference', 'Code', 'Name', 'Purchased count', 'Price', 'Cost', 'Supplier', 'Who ordered', 'Ordered time'],
+      AdminSection.purchaseOrders => const ['Order num', 'Reference', 'Code', 'Name', 'Count', 'Price', 'Cost', 'Supplier', 'Ordered by', 'Ordered time', 'Status', 'Action'],
       AdminSection.invoices => const ['Number', 'Customer', 'Status', 'Total', 'Due', 'Issued'],
       AdminSection.announcements => const [],
     };
@@ -1217,6 +1468,7 @@ class _AdminDashboardPageState extends State<AdminDashboardPage> {
         return [
           for (final order in _purchaseOrders)
             [
+              Text(order.orderNum),
               Text(order.reference),
               Text(order.code),
               Text(order.name),
@@ -1226,6 +1478,8 @@ class _AdminDashboardPageState extends State<AdminDashboardPage> {
               Text(order.supplier),
               Text(order.orderedBy),
               Text(AppTime.formatDateTime(order.orderedAt)),
+              Text(_purchaseStatusLabel(order.status)),
+              _purchaseOrderActions(order),
             ],
         ];
       case AdminSection.invoices:
@@ -2529,6 +2783,71 @@ class _LoadingSpinner extends StatelessWidget {
   }
 }
 
+class _PurchaseOrderDetailDialog extends StatelessWidget {
+  final AdminPurchaseOrderRecord order;
+  const _PurchaseOrderDetailDialog({required this.order});
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final rows = <(String, String)>[
+      ('Order number', order.orderNum),
+      ('Order id', order.externalOrderId),
+      ('Order reference', order.reference),
+      ('Code', order.code),
+      ('Name', order.name),
+      ('Purchased count', order.quantity),
+      ('Price', order.price),
+      ('Cost', order.cost),
+      ('Supplier', order.supplier),
+      ('Who ordered', order.orderedBy),
+      ('Ordered time', AppTime.formatDateTime(order.orderedAt)),
+      ('Status', order.status),
+    ];
+    return Dialog(
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppRadius.lg)),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 520),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(24, 16, 12, 24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  Expanded(child: Text('Purchased order', style: theme.textTheme.titleLarge?.semiBold)),
+                  IconButton(
+                    tooltip: 'Close',
+                    onPressed: () => Navigator.of(context).pop(),
+                    icon: Icon(Icons.close, color: cs.onSurfaceVariant),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              for (final row in rows)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8, right: 12),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      SizedBox(
+                        width: 140,
+                        child: Text(row.$1, style: theme.textTheme.bodyMedium?.withColor(cs.onSurfaceVariant)),
+                      ),
+                      Expanded(child: Text(row.$2, style: theme.textTheme.bodyLarge?.semiBold)),
+                    ],
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _ProductDetailDialog extends StatefulWidget {
   final AdminProductRecord product;
   const _ProductDetailDialog({required this.product});
@@ -3026,11 +3345,31 @@ class _DetailText extends StatelessWidget {
 
 String _formatDate(DateTime? value) => AppTime.formatDate(value);
 
+String _purchaseStatusLabel(String status) => status.toLowerCase() == 'authorized' ? 'Approved' : status;
+
 String _message(Object error) {
   var text = error is PostgrestException ? error.message : error.toString().replaceFirst('Exception: ', '');
   final lower = text.toLowerCase();
   if (lower.contains('admin_format_user_password') && (lower.contains('could not find') || lower.contains('does not exist'))) {
     return 'Password formatting is not set up yet. Run supabase/migrations/0007_admin_format_password.sql in the Supabase SQL editor.';
+  }
+  if (lower.contains('admin_update_purchase_order')) {
+    return 'Updating a purchase order is not set up yet. Run supabase/migrations/0038_admin_update_purchase_order.sql in the Supabase SQL editor.';
+  }
+  if (lower.contains('admin_bill_purchase_order')) {
+    return 'Paying a purchase order is not set up yet. Run supabase/migrations/0040_admin_bill_purchase_order.sql in the Supabase SQL editor.';
+  }
+  if (lower.contains('admin_authorize_purchase_order')) {
+    return 'Approving a purchase order is not set up yet. Run supabase/migrations/0039_admin_authorize_purchase_order.sql in the Supabase SQL editor.';
+  }
+  if (lower.contains('admin_delete_purchase_order')) {
+    return 'Deleting a purchase order is not set up yet. Run supabase/migrations/0037_admin_delete_purchase_order.sql in the Supabase SQL editor.';
+  }
+  if (lower.contains('new_order_id') || lower.contains('purchase_orders.order_id')) {
+    return 'Purchase order id is not set up yet. Run supabase/migrations/0036_purchase_order_external_id.sql in the Supabase SQL editor.';
+  }
+  if (lower.contains('purchase_orders.status') || lower.contains('new_status')) {
+    return 'Purchase status is not set up yet. Run supabase/migrations/0035_purchase_order_status.sql in the Supabase SQL editor.';
   }
   if (lower.contains('status') && lower.contains('column')) {
     return 'User status is not set up yet. Run supabase/migrations/0008_users_status.sql in the Supabase SQL editor.';
@@ -3040,6 +3379,9 @@ String _message(Object error) {
   }
   if (lower.contains('admin_set_stock_levels')) {
     return 'Updating several stock levels is not set up yet. Run supabase/migrations/0024_admin_set_stock_levels.sql in the Supabase SQL editor.';
+  }
+  if (lower.contains('order_num') || lower.contains('admin_set_purchase_order_number')) {
+    return 'Order number is not set up yet. Run supabase/migrations/0034_purchase_order_number.sql in the Supabase SQL editor.';
   }
   if (lower.contains('supplier_contact_id') ||
       lower.contains('supplier_name') ||

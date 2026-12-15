@@ -8,6 +8,15 @@ import 'package:pwa/services/admin_dashboard_service.dart';
 import 'package:pwa/services/xero_product_service.dart';
 import 'package:pwa/theme.dart';
 
+/// Opens the edit form for an existing purchase. Returns true when Make accepts the update.
+Future<bool> showEditPurchaseOrder(BuildContext context, AdminPurchaseOrderRecord order) async {
+  final updated = await showDialog<bool>(
+    context: context,
+    builder: (context) => AppCenteredModalDialog(child: _EditPurchaseOrderDialog(order: order)),
+  );
+  return updated == true;
+}
+
 /// Opens the product search, then the purchase form. Returns true when a purchase is saved.
 Future<bool> showPurchaseOrderFlow(BuildContext context) async {
   final bought = await showDialog<bool>(
@@ -231,32 +240,16 @@ class _PurchaseProductDialog extends StatefulWidget {
 class _PurchaseProductDialogState extends State<_PurchaseProductDialog> {
   final _referenceController = TextEditingController();
   final _countController = TextEditingController();
-  final _supplierFieldKey = GlobalKey();
-  OverlayEntry? _supplierEntry;
   bool _saving = false;
-  bool _loadingSuppliers = false;
-  bool _suppliersLoaded = false;
-  List<AdminSupplierOption> _suppliers = const [];
   String? _supplierId;
   String? _supplierName;
   String? _warning;
 
-  bool get _menuOpen => _supplierEntry != null;
-
   @override
   void dispose() {
-    _supplierEntry?.remove();
-    _supplierEntry = null;
     _referenceController.dispose();
     _countController.dispose();
     super.dispose();
-  }
-
-  void _closeSupplierMenu() {
-    if (_supplierEntry == null) return;
-    _supplierEntry?.remove();
-    _supplierEntry = null;
-    if (mounted) setState(() {});
   }
 
   String get _budget {
@@ -270,105 +263,6 @@ class _PurchaseProductDialogState extends State<_PurchaseProductDialog> {
     final count = double.tryParse(_countController.text.trim());
     if (cents == null || count == null || count <= 0) return '\$0.00';
     return '\$${((cents / 100) * count).toStringAsFixed(2)}';
-  }
-
-  Future<void> _openSuppliers() async {
-    if (_saving) return;
-    if (_menuOpen) {
-      _closeSupplierMenu();
-      return;
-    }
-    if (!_suppliersLoaded) {
-      if (_loadingSuppliers) return;
-      setState(() {
-        _loadingSuppliers = true;
-        _warning = null;
-      });
-      try {
-        final rows = await AdminDashboardService.listSuppliers();
-        if (!mounted) return;
-        setState(() {
-          _suppliers = rows;
-          _loadingSuppliers = false;
-          _suppliersLoaded = true;
-          if (rows.isEmpty) _warning = 'No suppliers yet.';
-        });
-        if (rows.isEmpty) return;
-      } catch (e) {
-        if (!mounted) return;
-        setState(() {
-          _loadingSuppliers = false;
-          _warning = _purchaseError(e);
-        });
-        return;
-      }
-    }
-    _showSupplierMenu();
-  }
-
-  void _showSupplierMenu() {
-    final fieldBox = _supplierFieldKey.currentContext?.findRenderObject() as RenderBox?;
-    if (fieldBox == null || !fieldBox.hasSize || _suppliers.isEmpty) return;
-    final origin = fieldBox.localToGlobal(Offset.zero);
-    final width = fieldBox.size.width;
-    final top = origin.dy + fieldBox.size.height - 1;
-    _supplierEntry = OverlayEntry(
-      builder: (overlayContext) {
-        final theme = Theme.of(context);
-        final cs = theme.colorScheme;
-        final outline = cs.outline.withValues(alpha: 0.22);
-        return Stack(
-          children: [
-            Positioned.fill(
-              child: GestureDetector(
-                behavior: HitTestBehavior.translucent,
-                onTap: _closeSupplierMenu,
-              ),
-            ),
-            Positioned(
-              left: origin.dx,
-              top: top,
-              width: width,
-              child: Material(
-                color: cs.surface,
-                elevation: 0,
-                clipBehavior: Clip.antiAlias,
-                shape: RoundedRectangleBorder(
-                  borderRadius: const BorderRadius.vertical(bottom: Radius.circular(AppRadius.lg)),
-                  side: BorderSide(color: outline),
-                ),
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxHeight: 280),
-                  child: ListView(
-                    shrinkWrap: true,
-                    padding: const EdgeInsets.only(top: 4, bottom: 6),
-                    children: [
-                      for (final supplier in _suppliers)
-                        InkWell(
-                          onTap: () {
-                            setState(() {
-                              _supplierId = supplier.id;
-                              _supplierName = supplier.name;
-                              _warning = null;
-                            });
-                            _closeSupplierMenu();
-                          },
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-                            child: Text(supplier.name, maxLines: 2, overflow: TextOverflow.ellipsis, style: theme.textTheme.bodyLarge),
-                          ),
-                        ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-          ],
-        );
-      },
-    );
-    Overlay.of(context, rootOverlay: true).insert(_supplierEntry!);
-    setState(() {});
   }
 
   Future<void> _purchase() async {
@@ -404,10 +298,12 @@ class _PurchaseProductDialogState extends State<_PurchaseProductDialog> {
       Navigator.of(context).pop(true);
     } catch (e) {
       if (!mounted) return;
+      final message = _purchaseError(e);
       setState(() {
         _saving = false;
-        _warning = _purchaseError(e);
+        _warning = message;
       });
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
     }
   }
 
@@ -439,7 +335,19 @@ class _PurchaseProductDialogState extends State<_PurchaseProductDialog> {
           _InfoLine(label: 'Stock', value: product.stockLabel),
           _InfoLine(label: 'Cost', value: _costLabel),
           const SizedBox(height: AppSpacing.md),
-          _supplierField(theme, cs),
+          _SupplierMenuField(
+            supplierId: _supplierId,
+            supplierName: _supplierName,
+            enabled: !_saving,
+            onSelected: (supplier) {
+              setState(() {
+                _supplierId = supplier.id;
+                _supplierName = supplier.name;
+                _warning = null;
+              });
+            },
+            onError: (message) => setState(() => _warning = message),
+          ),
           const SizedBox(height: AppSpacing.md),
           TextField(
             controller: _referenceController,
@@ -482,8 +390,336 @@ class _PurchaseProductDialogState extends State<_PurchaseProductDialog> {
     );
   }
 
-  Widget _supplierField(ThemeData theme, ColorScheme cs) {
-    final selected = (_supplierName ?? '').trim();
+}
+
+class _EditPurchaseOrderDialog extends StatefulWidget {
+  final AdminPurchaseOrderRecord order;
+  const _EditPurchaseOrderDialog({required this.order});
+
+  @override
+  State<_EditPurchaseOrderDialog> createState() => _EditPurchaseOrderDialogState();
+}
+
+class _EditPurchaseOrderDialogState extends State<_EditPurchaseOrderDialog> {
+  late final TextEditingController _referenceController;
+  late final TextEditingController _countController;
+  bool _saving = false;
+  String? _supplierId;
+  String? _supplierName;
+  String? _warning;
+
+  @override
+  void initState() {
+    super.initState();
+    final reference = widget.order.reference == '—' ? '' : widget.order.reference;
+    _referenceController = TextEditingController(text: reference);
+    _countController = TextEditingController(text: widget.order.quantity == '—' ? '' : widget.order.quantity);
+    _supplierId = widget.order.supplierId.isEmpty ? null : widget.order.supplierId;
+    final supplierName = widget.order.supplier == '—' ? '' : widget.order.supplier;
+    _supplierName = supplierName.isEmpty ? null : supplierName;
+  }
+
+  @override
+  void dispose() {
+    _referenceController.dispose();
+    _countController.dispose();
+    super.dispose();
+  }
+
+  double? get _unitPrice {
+    final raw = widget.order.price.replaceAll('\$', '').trim();
+    return double.tryParse(raw);
+  }
+
+  String get _costLabel {
+    final unit = _unitPrice;
+    final count = double.tryParse(_countController.text.trim());
+    if (unit == null || count == null || count <= 0) return '\$0.00';
+    return '\$${(unit * count).toStringAsFixed(2)}';
+  }
+
+  Future<void> _update() async {
+    if (_saving) return;
+    final supplierId = _supplierId;
+    if (supplierId == null || supplierId.isEmpty) {
+      setState(() => _warning = 'Choose a supplier.');
+      return;
+    }
+    final reference = _referenceController.text.trim();
+    if (reference.isEmpty) {
+      setState(() => _warning = 'Enter an order reference.');
+      return;
+    }
+    final raw = _countController.text.trim();
+    final count = double.tryParse(raw);
+    if (raw.isEmpty || count == null || count <= 0) {
+      setState(() => _warning = 'Enter a purchase count greater than 0.');
+      return;
+    }
+    setState(() {
+      _saving = true;
+      _warning = null;
+    });
+    try {
+      await AdminDashboardService.updatePurchaseOrder(
+        purchaseId: widget.order.id,
+        externalOrderId: widget.order.externalOrderId,
+        itemCode: widget.order.code,
+        itemName: widget.order.name,
+        quantity: count,
+        reference: reference,
+        supplierId: supplierId,
+      );
+      if (!mounted) return;
+      Navigator.of(context).pop(true);
+    } catch (e) {
+      if (!mounted) return;
+      final message = _purchaseError(e);
+      setState(() {
+        _saving = false;
+        _warning = message;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final order = widget.order;
+    return AppModalSurface(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Expanded(child: Text('Edit order', style: theme.textTheme.titleLarge?.semiBold)),
+              IconButton(
+                tooltip: 'Close',
+                onPressed: _saving ? null : () => Navigator.of(context).pop(),
+                icon: Icon(Icons.close, color: cs.onSurfaceVariant),
+              ),
+            ],
+          ),
+          const SizedBox(height: AppSpacing.lg),
+          _InfoLine(label: 'Order number', value: order.orderNum),
+          _InfoLine(label: 'Code', value: order.code),
+          _InfoLine(label: 'Product name', value: order.name),
+          _InfoLine(label: 'Price', value: order.price),
+          _InfoLine(label: 'Cost', value: _costLabel),
+          const SizedBox(height: AppSpacing.md),
+          _SupplierMenuField(
+            supplierId: _supplierId,
+            supplierName: _supplierName,
+            enabled: !_saving,
+            onSelected: (supplier) {
+              setState(() {
+                _supplierId = supplier.id;
+                _supplierName = supplier.name;
+                _warning = null;
+              });
+            },
+            onError: (message) => setState(() => _warning = message),
+          ),
+          const SizedBox(height: AppSpacing.md),
+          TextField(
+            controller: _referenceController,
+            enabled: !_saving,
+            textInputAction: TextInputAction.next,
+            onChanged: (_) {
+              if (_warning != null) setState(() => _warning = null);
+            },
+            decoration: const InputDecoration(
+              labelText: 'Order reference',
+              border: OutlineInputBorder(),
+            ),
+          ),
+          const SizedBox(height: AppSpacing.md),
+          TextField(
+            controller: _countController,
+            enabled: !_saving,
+            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+            inputFormatters: [FilteringTextInputFormatter.allow(RegExp(r'[0-9.]'))],
+            onChanged: (_) => setState(() => _warning = null),
+            decoration: const InputDecoration(
+              labelText: 'Purchase count',
+              border: OutlineInputBorder(),
+            ),
+          ),
+          if (_warning != null) ...[
+            const SizedBox(height: AppSpacing.sm),
+            Text(_warning!, style: theme.textTheme.bodyMedium?.withColor(cs.error)),
+          ],
+          const SizedBox(height: AppSpacing.lg),
+          FilledButton(
+            onPressed: _saving ? null : _update,
+            child: _saving
+                ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                : const Text('Update'),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _SupplierMenuField extends StatefulWidget {
+  final String? supplierId;
+  final String? supplierName;
+  final bool enabled;
+  final ValueChanged<AdminSupplierOption> onSelected;
+  final ValueChanged<String> onError;
+
+  const _SupplierMenuField({
+    required this.supplierId,
+    required this.supplierName,
+    required this.enabled,
+    required this.onSelected,
+    required this.onError,
+  });
+
+  @override
+  State<_SupplierMenuField> createState() => _SupplierMenuFieldState();
+}
+
+class _SupplierMenuFieldState extends State<_SupplierMenuField> {
+  final _fieldKey = GlobalKey();
+  OverlayEntry? _entry;
+  bool _loading = false;
+  bool _loaded = false;
+  List<AdminSupplierOption> _suppliers = const [];
+
+  bool get _menuOpen => _entry != null;
+
+  @override
+  void dispose() {
+    _entry?.remove();
+    _entry = null;
+    super.dispose();
+  }
+
+  @override
+  void didUpdateWidget(covariant _SupplierMenuField oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!widget.enabled && _menuOpen) _closeMenu();
+  }
+
+  void _closeMenu() {
+    if (_entry == null) return;
+    _entry?.remove();
+    _entry = null;
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _open() async {
+    if (!widget.enabled) return;
+    if (_menuOpen) {
+      _closeMenu();
+      return;
+    }
+    if (!_loaded) {
+      if (_loading) return;
+      setState(() => _loading = true);
+      try {
+        final rows = await AdminDashboardService.listSuppliers();
+        if (!mounted) return;
+        setState(() {
+          _suppliers = rows;
+          _loading = false;
+          _loaded = true;
+        });
+        if (rows.isEmpty) {
+          widget.onError('No suppliers yet.');
+          return;
+        }
+        final currentId = widget.supplierId;
+        if (currentId == null || currentId.isEmpty) {
+          final currentName = (widget.supplierName ?? '').trim();
+          for (final supplier in rows) {
+            if (supplier.name == currentName) {
+              widget.onSelected(supplier);
+              break;
+            }
+          }
+        }
+      } catch (e) {
+        if (!mounted) return;
+        setState(() => _loading = false);
+        widget.onError(_purchaseError(e));
+        return;
+      }
+    }
+    _showMenu();
+  }
+
+  void _showMenu() {
+    final fieldBox = _fieldKey.currentContext?.findRenderObject() as RenderBox?;
+    if (fieldBox == null || !fieldBox.hasSize || _suppliers.isEmpty) return;
+    final origin = fieldBox.localToGlobal(Offset.zero);
+    final width = fieldBox.size.width;
+    final top = origin.dy + fieldBox.size.height - 1;
+    _entry = OverlayEntry(
+      builder: (overlayContext) {
+        final theme = Theme.of(context);
+        final cs = theme.colorScheme;
+        final outline = cs.outline.withValues(alpha: 0.22);
+        return Stack(
+          children: [
+            Positioned.fill(
+              child: GestureDetector(
+                behavior: HitTestBehavior.translucent,
+                onTap: _closeMenu,
+              ),
+            ),
+            Positioned(
+              left: origin.dx,
+              top: top,
+              width: width,
+              child: Material(
+                color: cs.surface,
+                elevation: 0,
+                clipBehavior: Clip.antiAlias,
+                shape: RoundedRectangleBorder(
+                  borderRadius: const BorderRadius.vertical(bottom: Radius.circular(AppRadius.lg)),
+                  side: BorderSide(color: outline),
+                ),
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxHeight: 280),
+                  child: ListView(
+                    shrinkWrap: true,
+                    padding: const EdgeInsets.only(top: 4, bottom: 6),
+                    children: [
+                      for (final supplier in _suppliers)
+                        InkWell(
+                          onTap: () {
+                            widget.onSelected(supplier);
+                            _closeMenu();
+                          },
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                            child: Text(supplier.name, maxLines: 2, overflow: TextOverflow.ellipsis, style: theme.textTheme.bodyLarge),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ],
+        );
+      },
+    );
+    Overlay.of(context, rootOverlay: true).insert(_entry!);
+    setState(() {});
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final selected = (widget.supplierName ?? '').trim();
     final outline = cs.outline.withValues(alpha: 0.22);
     final fieldRadius = BorderRadius.vertical(
       top: const Radius.circular(AppRadius.lg),
@@ -494,8 +730,8 @@ class _PurchaseProductDialogState extends State<_PurchaseProductDialog> {
       borderSide: BorderSide(color: outline),
     );
     return InkWell(
-      key: _supplierFieldKey,
-      onTap: _saving ? null : _openSuppliers,
+      key: _fieldKey,
+      onTap: widget.enabled ? _open : null,
       borderRadius: fieldRadius,
       child: InputDecorator(
         decoration: InputDecoration(
@@ -504,7 +740,7 @@ class _PurchaseProductDialogState extends State<_PurchaseProductDialog> {
           enabledBorder: fieldBorder,
           focusedBorder: fieldBorder,
           disabledBorder: fieldBorder,
-          suffixIcon: _loadingSuppliers
+          suffixIcon: _loading
               ? const Padding(
                   padding: EdgeInsets.all(12),
                   child: SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2)),
@@ -546,6 +782,18 @@ class _InfoLine extends StatelessWidget {
 
 String _purchaseError(Object error) {
   final text = error.toString().toLowerCase();
+  if (text.contains('admin_update_purchase_order')) {
+    return 'Updating a purchase order is not set up yet. Run supabase/migrations/0038_admin_update_purchase_order.sql in the Supabase SQL editor.';
+  }
+  if (text.contains('new_order_id') || text.contains('purchase_orders.order_id')) {
+    return 'Purchase order id is not set up yet. Run supabase/migrations/0036_purchase_order_external_id.sql in the Supabase SQL editor.';
+  }
+  if (text.contains('purchase_orders.status') || text.contains('new_status')) {
+    return 'Purchase status is not set up yet. Run supabase/migrations/0035_purchase_order_status.sql in the Supabase SQL editor.';
+  }
+  if (text.contains('order_num') || text.contains('admin_set_purchase_order_number')) {
+    return 'Order number is not set up yet. Run supabase/migrations/0034_purchase_order_number.sql in the Supabase SQL editor.';
+  }
   if (text.contains('xero_suppliers')) {
     return 'Suppliers are not set up yet. Run supabase/migrations/0031_xero_suppliers.sql in the Supabase SQL editor.';
   }

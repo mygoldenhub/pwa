@@ -157,6 +157,10 @@ class AdminPurchaseOrderRecord {
   final String price;
   final String cost;
   final String supplier;
+  final String supplierId;
+  final String orderNum;
+  final String externalOrderId;
+  final String status;
   final String orderedBy;
   final DateTime? orderedAt;
 
@@ -169,6 +173,10 @@ class AdminPurchaseOrderRecord {
     required this.price,
     required this.cost,
     required this.supplier,
+    required this.supplierId,
+    required this.orderNum,
+    required this.externalOrderId,
+    required this.status,
     required this.orderedBy,
     required this.orderedAt,
   });
@@ -562,22 +570,22 @@ class AdminDashboardService {
     throw lastError ?? 'Product not found.';
   }
 
-  /// [sortColumn] indexes Order reference, Code, Name, Purchased count, Price, Cost, Supplier, Who ordered, Ordered time.
+  /// [sortColumn] indexes Order num, Reference, Code, Name, Count, Price, Cost, Supplier, Ordered by, Ordered time.
   static Future<AdminPage<AdminPurchaseOrderRecord>> listPurchaseOrders({
     required int page,
     String query = '',
-    int sortColumn = 8,
+    int sortColumn = 9,
     bool ascending = false,
   }) async {
-    const columns = ['order_reference', 'product_code', 'product_name', 'quantity', 'price', 'cost', 'supplier_name', 'ordered_by_name', 'ordered_at'];
+    const columns = ['order_num', 'order_reference', 'product_code', 'product_name', 'quantity', 'price', 'cost', 'supplier_name', 'ordered_by_name', 'ordered_at', 'status'];
     final result = await _fetchPage(
       table: 'purchase_orders',
-      select: 'id, order_reference, product_code, product_name, quantity, price, cost, supplier_name, ordered_by_name, ordered_at',
+      select: 'id, order_id, order_num, order_reference, product_code, product_name, quantity, price, cost, supplier_contact_id, supplier_name, ordered_by_name, ordered_at, status',
       orderBy: _pick(columns, sortColumn),
       ascending: ascending,
       tieBreaker: 'id',
       page: page,
-      orFilter: _orIlike(query, const ['order_reference', 'product_code', 'product_name', 'supplier_name', 'ordered_by_name']),
+      orFilter: _orIlike(query, const ['order_num', 'order_reference', 'product_code', 'product_name', 'supplier_name', 'ordered_by_name', 'status']),
     );
     return AdminPage(rows: result.rows.map(_purchaseOrderFromRow).toList(), total: result.total);
   }
@@ -596,14 +604,20 @@ class AdminDashboardService {
     return suppliers;
   }
 
+  /// Make webhook that receives a new purchase: full supplier, full product, reference, and count.
+  static const String _purchaseOrderWebhookUrl = 'https://hook.eu1.make.com/ay4x5ek8l7xurrwgwym3b3m033qvn4di';
+
   /// Records a purchase for [itemId]. Does not change the product's on-hand stock.
+  /// After the order is saved, sends the supplier, product, reference, and count to Make.
   static Future<void> createPurchaseOrder({
     required String itemId,
     required double quantity,
     required String reference,
     required String supplierId,
   }) async {
-    await SupabaseConfig.client.rpc(
+    final supplier = await _purchaseSupplier(supplierId);
+    final product = await _purchaseProduct(itemId);
+    final created = await SupabaseConfig.client.rpc(
       'admin_create_purchase_order',
       params: {
         'target_item_id': itemId,
@@ -612,6 +626,297 @@ class AdminDashboardService {
         'supplier_id': supplierId,
       },
     );
+    final orderId = created?.toString().trim() ?? '';
+    if (orderId.isEmpty) {
+      throw 'Purchase was saved, but its id was not returned. Run supabase/migrations/0034_purchase_order_number.sql in the Supabase SQL editor.';
+    }
+    final res = await http
+        .post(
+          Uri.parse(_purchaseOrderWebhookUrl),
+          headers: const {
+            'content-type': 'application/json; charset=utf-8',
+            'accept': 'application/json',
+          },
+          body: jsonEncode({
+            'order_reference': reference,
+            'purchase_count': quantity,
+            'status': 0,
+            'supplier': supplier,
+            'product': product,
+          }),
+        )
+        .timeout(const Duration(seconds: 25));
+    final body = utf8.decode(res.bodyBytes).trim();
+    if (res.statusCode < 200 || res.statusCode >= 300) {
+      throw 'Purchase was saved, but sending it failed (${res.statusCode}${body.isEmpty ? '' : ': $body'}).';
+    }
+    final reply = _webhookFields(body);
+    final result = reply['result'] ?? '';
+    if (result.toLowerCase() != 'success') {
+      throw 'Purchase was saved, but Make did not succeed${result.isEmpty ? '' : ': $result'}.';
+    }
+    final orderNum = reply['order_num'] ?? '';
+    if (orderNum.isEmpty) {
+      throw 'Purchase was saved, but Make did not return an order number.';
+    }
+    final status = reply['status'] ?? '';
+    if (status.isEmpty) {
+      throw 'Purchase was saved, but Make did not return a status.';
+    }
+    final externalOrderId = reply['order_id'] ?? '';
+    if (externalOrderId.isEmpty) {
+      throw 'Purchase was saved, but Make did not return an order id.';
+    }
+    await SupabaseConfig.client.rpc(
+      'admin_set_purchase_order_number',
+      params: {
+        'purchase_id': orderId,
+        'new_order_num': orderNum,
+        'new_status': status,
+        'new_order_id': externalOrderId,
+      },
+    );
+  }
+
+  /// Asks Make to pay the purchase. Saves status Billed when Make returns Success.
+  static Future<void> payPurchaseOrder({
+    required String purchaseId,
+    required String orderId,
+  }) async {
+    final id = orderId.trim();
+    if (id.isEmpty || id == '—') {
+      throw 'Failed to pay order. This order has no order id.';
+    }
+    final res = await http
+        .post(
+          Uri.parse(_purchaseOrderWebhookUrl),
+          headers: const {
+            'content-type': 'application/json; charset=utf-8',
+            'accept': 'application/json',
+          },
+          body: jsonEncode({
+            'status': 4,
+            'order_id': id,
+          }),
+        )
+        .timeout(const Duration(seconds: 25));
+    final body = utf8.decode(res.bodyBytes).trim();
+    if (res.statusCode < 200 || res.statusCode >= 300) {
+      throw 'Failed to pay order (${res.statusCode}${body.isEmpty ? '' : ': $body'}).';
+    }
+    final result = _webhookFields(body)['result'] ?? '';
+    if (result.toLowerCase() != 'success') {
+      throw 'Failed to pay order${result.isEmpty ? '' : ': $result'}.';
+    }
+    await SupabaseConfig.client.rpc(
+      'admin_bill_purchase_order',
+      params: {'purchase_id': purchaseId},
+    );
+  }
+
+  /// Asks Make to approve the purchase. Saves status Authorized when Make returns Success.
+  static Future<void> approvePurchaseOrder({
+    required String purchaseId,
+    required String orderId,
+  }) async {
+    final id = orderId.trim();
+    if (id.isEmpty || id == '—') {
+      throw 'Failed to approve order. This order has no order id.';
+    }
+    final res = await http
+        .post(
+          Uri.parse(_purchaseOrderWebhookUrl),
+          headers: const {
+            'content-type': 'application/json; charset=utf-8',
+            'accept': 'application/json',
+          },
+          body: jsonEncode({
+            'status': 3,
+            'order_id': id,
+          }),
+        )
+        .timeout(const Duration(seconds: 25));
+    final body = utf8.decode(res.bodyBytes).trim();
+    if (res.statusCode < 200 || res.statusCode >= 300) {
+      throw 'Failed to approve order (${res.statusCode}${body.isEmpty ? '' : ': $body'}).';
+    }
+    final result = _webhookFields(body)['result'] ?? '';
+    if (result.toLowerCase() != 'success') {
+      throw 'Failed to approve order${result.isEmpty ? '' : ': $result'}.';
+    }
+    await SupabaseConfig.client.rpc(
+      'admin_authorize_purchase_order',
+      params: {'purchase_id': purchaseId},
+    );
+  }
+
+  /// Asks Make to delete the purchase. Removes the row only when Make returns Success.
+  static Future<void> deletePurchaseOrder({
+    required String purchaseId,
+    required String orderId,
+  }) async {
+    final id = orderId.trim();
+    if (id.isEmpty || id == '—') {
+      throw 'This order has no order id, so it cannot be deleted.';
+    }
+    final res = await http
+        .post(
+          Uri.parse(_purchaseOrderWebhookUrl),
+          headers: const {
+            'content-type': 'application/json; charset=utf-8',
+            'accept': 'application/json',
+          },
+          body: jsonEncode({
+            'status': 1,
+            'order_id': id,
+          }),
+        )
+        .timeout(const Duration(seconds: 25));
+    final body = utf8.decode(res.bodyBytes).trim();
+    if (res.statusCode < 200 || res.statusCode >= 300) {
+      throw 'Delete failed (${res.statusCode}${body.isEmpty ? '' : ': $body'}).';
+    }
+    final result = _webhookFields(body)['result'] ?? '';
+    if (result.toLowerCase() != 'success') {
+      throw 'Make did not delete the order${result.isEmpty ? '' : ': $result'}.';
+    }
+    await SupabaseConfig.client.rpc(
+      'admin_delete_purchase_order',
+      params: {'purchase_id': purchaseId},
+    );
+  }
+
+  /// Sends an edited purchase to Make with status 2, then saves it when Make returns Success.
+  static Future<void> updatePurchaseOrder({
+    required String purchaseId,
+    required String externalOrderId,
+    required String itemCode,
+    required String itemName,
+    required double quantity,
+    required String reference,
+    required String supplierId,
+  }) async {
+    final external = externalOrderId.trim();
+    if (external.isEmpty || external == '—') {
+      throw 'This order has no order id, so it cannot be updated.';
+    }
+    final supplier = await _purchaseSupplier(supplierId);
+    final product = await _purchaseProductForOrder(code: itemCode, name: itemName);
+    final res = await http
+        .post(
+          Uri.parse(_purchaseOrderWebhookUrl),
+          headers: const {
+            'content-type': 'application/json; charset=utf-8',
+            'accept': 'application/json',
+          },
+          body: jsonEncode({
+            'status': 2,
+            'order_id': external,
+            'order_reference': reference,
+            'purchase_count': quantity,
+            'supplier': supplier,
+            'product': product,
+          }),
+        )
+        .timeout(const Duration(seconds: 25));
+    final body = utf8.decode(res.bodyBytes).trim();
+    if (res.statusCode < 200 || res.statusCode >= 300) {
+      throw 'Update failed (${res.statusCode}${body.isEmpty ? '' : ': $body'}).';
+    }
+    final result = _webhookFields(body)['result'] ?? '';
+    if (result.toLowerCase() != 'success') {
+      throw 'Make did not update the order${result.isEmpty ? '' : ': $result'}.';
+    }
+    await SupabaseConfig.client.rpc(
+      'admin_update_purchase_order',
+      params: {
+        'purchase_id': purchaseId,
+        'purchase_quantity': quantity,
+        'order_reference': reference,
+        'supplier_id': supplierId,
+      },
+    );
+  }
+
+  static Future<Map<String, dynamic>> _purchaseProductForOrder({
+    required String code,
+    required String name,
+  }) async {
+    final cleanedCode = code.trim();
+    if (cleanedCode.isNotEmpty && cleanedCode != '—') {
+      final byCode = await SupabaseConfig.client.from('xero_products').select().eq('code', cleanedCode).limit(1);
+      if (byCode.isNotEmpty) return Map<String, dynamic>.from(byCode.first as Map);
+    }
+    final cleanedName = name.trim();
+    if (cleanedName.isNotEmpty && cleanedName != '—') {
+      final byName = await SupabaseConfig.client.from('xero_products').select().eq('name', cleanedName).limit(1);
+      if (byName.isNotEmpty) return Map<String, dynamic>.from(byName.first as Map);
+    }
+    throw 'Product not found.';
+  }
+
+  static Map<String, String> _webhookFields(String body) {
+    final outer = _decodeWebhookMap(body);
+    if (outer == null) return const {};
+    final innerRaw = outer['body'];
+    final Map<String, dynamic>? inner;
+    if (innerRaw is Map) {
+      inner = Map<String, dynamic>.from(innerRaw);
+    } else if (innerRaw != null) {
+      inner = _decodeWebhookMap(innerRaw.toString());
+    } else {
+      inner = null;
+    }
+    final source = inner ?? outer;
+    String field(Map<String, dynamic> map, List<String> names) {
+      for (final entry in map.entries) {
+        final key = entry.key.toString().toLowerCase();
+        if (names.contains(key)) return entry.value?.toString().trim() ?? '';
+      }
+      return '';
+    }
+
+    final result = field(source, const ['result']);
+    final orderNum = field(source, const ['order_num', 'ordernum']);
+    var externalOrderId = field(source, const ['order_id', 'orderid']);
+    if (externalOrderId.isEmpty && inner != null) externalOrderId = field(outer, const ['order_id', 'orderid']);
+    var status = field(source, const ['status']);
+    if (status.isEmpty && inner != null) status = field(outer, const ['status']);
+    return {
+      'result': result,
+      'order_num': orderNum,
+      'order_id': externalOrderId,
+      'status': status,
+    };
+  }
+
+  /// Accepts a JSON object or Make's `{result: "Success", order_num: "PO-0225", order_id: "...", status: "Draft"}` text.
+  static Map<String, dynamic>? _decodeWebhookMap(String body) {
+    final trimmed = body.trim();
+    if (trimmed.isEmpty) return null;
+    try {
+      final decoded = jsonDecode(trimmed);
+      if (decoded is Map) return Map<String, dynamic>.from(decoded);
+      if (decoded is String) return _decodeWebhookMap(decoded);
+    } catch (_) {}
+    final fields = <String, dynamic>{};
+    final pattern = RegExp(r'([A-Za-z_][A-Za-z0-9_]*)\s*:\s*(?:"([^"]*)"|(-?\d+(?:\.\d+)?)|([^,}\s]+))');
+    for (final match in pattern.allMatches(trimmed)) {
+      fields[match.group(1)!] = match.group(2) ?? match.group(3) ?? match.group(4) ?? '';
+    }
+    return fields.isEmpty ? null : fields;
+  }
+
+  static Future<Map<String, dynamic>> _purchaseSupplier(String supplierId) async {
+    final row = await SupabaseConfig.client.from('xero_suppliers').select().eq('contact_id', supplierId).maybeSingle();
+    if (row == null) throw 'Supplier not found.';
+    return Map<String, dynamic>.from(row);
+  }
+
+  static Future<Map<String, dynamic>> _purchaseProduct(String itemId) async {
+    final row = await SupabaseConfig.client.from('xero_products').select().eq('item_id', itemId).maybeSingle();
+    if (row == null) throw 'Product not found.';
+    return Map<String, dynamic>.from(row);
   }
 
   /// [sortColumn] indexes the display columns: Number, Customer, Status, Total, Due, Issued.
@@ -951,6 +1256,10 @@ class AdminDashboardService {
       price: _dollar(row['price']),
       cost: _dollar(row['cost']),
       supplier: _text(row['supplier_name'], fallback: '—'),
+      supplierId: _text(row['supplier_contact_id'], fallback: ''),
+      orderNum: _text(row['order_num'], fallback: '—'),
+      externalOrderId: _text(row['order_id'], fallback: '—'),
+      status: _text(row['status'], fallback: '—'),
       orderedBy: _text(row['ordered_by_name'], fallback: '—'),
       orderedAt: _date(row['ordered_at']),
     );
